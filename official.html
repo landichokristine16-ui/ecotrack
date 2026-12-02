@@ -4,14 +4,28 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Official · EcoTrack</title>
+
     <link rel="icon" type="image/svg+xml" href="assets/icon.svg" />
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <link rel="stylesheet" href="css/style.css" />
+
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
-    
   </head>
+
   <body>
+    <section id="missedPickups">
+      <h2>Missed Pickups</h2>
+
+      <div class="missed-sort-buttons">
+        <button type="button" data-sort="newest">Newest First</button>
+        <button type="button" data-sort="oldest">Oldest First</button>
+        <button type="button" data-sort="day">By Day</button>
+      </div>
+
+      <div id="missedPickupsList"></div>
+    </section>
+
     <script type="module" src="js/official.js"></script>
   </body>
 </html>
