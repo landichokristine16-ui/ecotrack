@@ -1535,3 +1535,332 @@ sb.channel("official-live")
     },
   )
   .subscribe();
+// ================= MISSED PICKUP REPORTS =================
+let repFilter = { status: "", zone: "" };
+let repSort = "newest";
+
+async function loadReports() {
+  const [reports, zones, app] = await Promise.all([
+    allReports(),
+    zonesList(),
+    appSettings(),
+  ]);
+
+  const escH = +app.escalation_hours || 24;
+
+  const rows = reports.filter(
+    (r) =>
+      (!repFilter.status || r.status === repFilter.status) &&
+      (!repFilter.zone || r.zone_id === repFilter.zone),
+  );
+
+  const timeCell = (r) =>
+    r.resolved_at
+      ? "Resolved in " + fmtHours(hoursBetween(r.created_at, r.resolved_at))
+      : ["rejected"].includes(r.status)
+        ? "—"
+        : fmtHours(hoursBetween(r.created_at, new Date())) +
+          (r.verified_at && hoursBetween(r.verified_at, new Date()) > escH
+            ? ' <span class="pill overdue">overdue</span>'
+            : "");
+
+  const reportRow = (r) =>
+    `<tr>
+      <td>${esc(r.report_no)}</td>
+      <td>${esc(r.title)}</td>
+      <td>${esc(r.collection_zones?.zone_name)}</td>
+      <td>${esc(r.profiles?.full_name)}</td>
+      <td>${fmtDateTime(r.created_at)}</td>
+      <td>${badge(r.status)}</td>
+      <td>${timeCell(r)}</td>
+      <td><button class="btn s" data-r="${r.id}">Open</button></td>
+    </tr>`;
+
+  let reportRowsHtml = "";
+
+  if (repSort === "day") {
+    const groupedByDay = by(rows, (r) => dayOf(r.created_at));
+    const days = Object.keys(groupedByDay).sort((a, b) =>
+      b.localeCompare(a),
+    );
+
+    reportRowsHtml = days
+      .map(
+        (day) =>
+          `<tr class="report-day-heading">
+            <td colspan="8"><strong>${fmtDate(day)}</strong></td>
+          </tr>
+          ${groupedByDay[day]
+            .sort(
+              (a, b) =>
+                new Date(b.created_at) - new Date(a.created_at),
+            )
+            .map(reportRow)
+            .join("")}`,
+      )
+      .join("");
+  } else {
+    const sortedRows = [...rows].sort((a, b) =>
+      repSort === "oldest"
+        ? new Date(a.created_at) - new Date(b.created_at)
+        : new Date(b.created_at) - new Date(a.created_at),
+    );
+
+    reportRowsHtml = sortedRows.map(reportRow).join("");
+  }
+
+  $("#view-reports").innerHTML =
+    `<h1>Missed-pickup reports</h1>
+    <div class="card">
+      <div class="filters">
+        <select id="fs">
+          <option value="">All statuses</option>
+          ${Object.entries(STATUS)
+            .map(
+              ([k, v]) =>
+                `<option value="${k}" ${
+                  repFilter.status === k ? "selected" : ""
+                }>${v}</option>`,
+            )
+            .join("")}
+        </select>
+
+        <select id="fz">
+          <option value="">All puroks</option>
+          ${zones
+            .map(
+              (z) =>
+                `<option value="${z.id}" ${
+                  repFilter.zone === z.id ? "selected" : ""
+                }>${esc(z.zone_name)}</option>`,
+            )
+            .join("")}
+        </select>
+
+        <div class="missed-sort-buttons">
+          <button
+            type="button"
+            class="btn s ${repSort === "newest" ? "active" : ""}"
+            data-sort="newest"
+            aria-pressed="${repSort === "newest"}"
+          >Newest</button>
+
+          <button
+            type="button"
+            class="btn s ${repSort === "oldest" ? "active" : ""}"
+            data-sort="oldest"
+            aria-pressed="${repSort === "oldest"}"
+          >Oldest</button>
+
+          <button
+            type="button"
+            class="btn s ${repSort === "day" ? "active" : ""}"
+            data-sort="day"
+            aria-pressed="${repSort === "day"}"
+          >By day</button>
+        </div>
+      </div>
+
+      <div class="sc">
+        <table>
+          <tr>
+            <th>No.</th>
+            <th>Title</th>
+            <th>Purok</th>
+            <th>Resident</th>
+            <th>Submitted</th>
+            <th>Status</th>
+            <th>Time open / to resolve</th>
+            <th></th>
+          </tr>
+
+          ${
+            reportRowsHtml ||
+            '<tr><td colspan="8" class="muted">No reports match.</td></tr>'
+          }
+        </table>
+      </div>
+    </div>`;
+
+  $("#fs").onchange = (e) => {
+    repFilter.status = e.target.value;
+    loadReports();
+  };
+
+  $("#fz").onchange = (e) => {
+    repFilter.zone = e.target.value;
+    loadReports();
+  };
+
+  // The buttons are created dynamically by loadReports(), so attach
+  // their click handlers after rendering them.
+  $$("#view-reports .missed-sort-buttons button").forEach((button) => {
+    button.onclick = () => {
+      repSort = button.dataset.sort;
+      loadReports();
+    };
+  });
+
+  $$("#view-reports [data-r]").forEach((button) => {
+    button.onclick = () =>
+      reportDialog(reports.find((r) => r.id === button.dataset.r));
+  });
+}
+
+async function reportDialog(r) {
+  const [hist, url, collectors] = await Promise.all([
+    q(
+      sb
+        .from("report_updates")
+        .select("*, profiles(full_name)")
+        .eq("report_id", r.id)
+        .order("created_at"),
+    ),
+    photoUrl(r.photo_path),
+    collectorsList(),
+  ]);
+
+  const can =
+    {
+      pending_verification: ["verified", "rejected"],
+      verified: ["assigned", "rejected"],
+      assigned: ["assigned", "in_progress", "resolved"],
+      in_progress: ["resolved"],
+    }[r.status] || [];
+
+  const act = {
+    verified: "Verify",
+    rejected: "Reject",
+    assigned:
+      r.status === "assigned" ? "Reassign collector" : "Assign collector",
+    in_progress: "Mark in progress",
+    resolved: "Mark resolved",
+  };
+
+  openModal(`<h2>${esc(r.report_no)} — ${esc(r.title)}</h2>
+   <p>${badge(r.status)} · ${esc(r.collection_zones?.zone_name)} · by ${esc(r.profiles?.full_name)} (${esc(r.profiles?.phone_number || "no phone")})</p>
+   <p>${esc(r.description)}</p>
+   ${
+     r.rejection_reason
+       ? `<p class="flash err">Rejected: ${esc(r.rejection_reason)}</p>`
+       : ""
+   }
+   <p class="muted">
+     Submitted ${fmtDateTime(r.created_at)}
+     ${
+       r.verified_at
+         ? ` · Verified ${fmtDateTime(r.verified_at)}`
+         : ""
+     }
+     ${
+       r.resolved_at
+         ? ` · Resolved ${fmtDateTime(r.resolved_at)} (${fmtHours(
+             hoursBetween(
+               r.verified_at || r.created_at,
+               r.resolved_at,
+             ),
+           )} after ${r.verified_at ? "verification" : "submission"})`
+         : ""
+     }
+   </p>
+   ${url ? `<img class="evidence" src="${url}" alt="Evidence photo">` : ""}
+   ${
+     r.latitude
+       ? `<p><a target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${r.latitude}&mlon=${r.longitude}#map=18/${r.latitude}/${r.longitude}">View location</a></p>`
+       : '<p class="muted">No map pin provided.</p>'
+   }
+   ${
+     can.length
+       ? `<form id="af" class="stack card">
+           <h3>Take action</h3>
+           ${
+             can.includes("assigned")
+               ? `<label>Collector
+                   <select name="collector">
+                     <option value="">Select collector…</option>
+                     ${collectors
+                       .map(
+                         (c) =>
+                           `<option value="${c.id}">${esc(c.full_name)}</option>`,
+                       )
+                       .join("")}
+                   </select>
+                 </label>`
+               : ""
+           }
+           <label>Notes / reason (required for rejection)
+             <input name="notes" maxlength="300">
+           </label>
+           <div class="actions">
+             ${can
+               .map(
+                 (status) =>
+                   `<button class="btn s ${
+                     status === "rejected" ? "danger" : ""
+                   }" data-s="${status}" type="button">${act[status]}</button>`,
+               )
+               .join("")}
+           </div>
+         </form>`
+       : ""
+   }
+   <h3>History</h3>
+   <ul class="timeline">
+     ${hist
+       .map(
+         (h) =>
+           `<li>
+             <b>${esc(STATUS[h.new_status])}</b> · ${fmtDateTime(h.created_at)} · ${esc(h.profiles?.full_name)}
+             ${
+               h.notes
+                 ? `<div class="muted">${esc(h.notes)}</div>`
+                 : ""
+             }
+           </li>`,
+       )
+       .join("")}
+   </ul>`);
+
+  $$("#af [data-s]").forEach((button) => {
+    button.onclick = async () => {
+      const f = $("#af");
+      const status = button.dataset.s;
+      const notes = f.notes.value.trim();
+      const collector = f.collector?.value || null;
+
+      if (status === "rejected" && !notes) {
+        return toast("Please enter a reason for rejection.", "err");
+      }
+
+      if (status === "assigned" && !collector) {
+        return toast("Select a collector first.", "err");
+      }
+
+      const { error } = await sb.rpc("update_report_status", {
+        p_report: r.id,
+        p_status: status,
+        p_notes: notes || null,
+        p_collector: collector,
+      });
+
+      if (error) return toast(error.message, "err");
+
+      toast(`Report ${r.report_no}: ${STATUS[status]}`);
+      closeModal();
+
+      if (status === "verified") {
+        notify("report_verified", { report_id: r.id });
+      }
+
+      if (status === "assigned") {
+        notify("collector_assigned", { report_id: r.id });
+      }
+
+      if (status === "resolved") {
+        notify("report_resolved", { report_id: r.id });
+      }
+
+      go();
+    };
+  });
+}
